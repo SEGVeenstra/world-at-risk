@@ -166,3 +166,5 @@ table.units th { color: var(--muted); font-weight: 600; }
 .bustline { margin-top: 10px; padding: 6px 10px; border-radius: 8px; background: rgba(255,140,0,.12); color: #ffcf8a; font-size: 13px; text-align: center; }
 .clabel { pointer-events: none; font-size: 13px; font-weight: 800; letter-spacing: 4px; text-transform: uppercase;
   color: rgba(235, 228, 205, .55); text-shadow: 0 1px 3px rgba(0,0,0,.4); white-space: nowrap; }
+.clabel .cb { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: rgba(0,0,0,.35); letter-spacing: 1px; color: #f5c518; }
+.clabel.held { opacity: 1; text-shadow: 0 0 8px rgba(0,0,0,.7); }

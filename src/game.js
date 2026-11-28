@@ -1,6 +1,6 @@
 // Spelstatus en regels.
-import { UNITS, RULES, BONUSES, REINFORCEMENTS } from './config.js';
-import { resolveRound } from './combat.js';
+import { UNITS, RULES, SUPPORTS } from './config.js';
+import { resolveRound, applySupport, supportUseful } from './combat.js';
 import { shuffle } from './rng.js';
 
 let unitIdSeq = 1;
@@ -9,18 +9,19 @@ export function makeUnit(type) {
 }
 
 export const PHASES = ['buy', 'attack', 'move'];
-export const PHASE_NAMES = { buy: 'Kopen', attack: 'Aanvallen', move: 'Verplaatsen' };
+export const PHASE_NAMES = { setup: 'Opstelling', buy: 'Kopen', attack: 'Aanvallen', move: 'Verplaatsen' };
 
 export class Game {
   constructor(map, players) {
     this.map = map;
-    this.players = players.map((p, i) => ({ id: i, gold: RULES.startGold, alive: true, reserve: [], busters: 0, attacked: false, ...p }));
+    this.players = players.map((p, i) => ({ id: i, gold: RULES.startGold, alive: true, support: Object.fromEntries(Object.keys(SUPPORTS).map((k) => [k, 0])), attacked: false, ...p }));
     this.territories = map.territories.map((t) => ({
-      id: t.id, name: t.name, neighbors: t.neighbors, capacity: t.capacity, bonus: t.bonus,
+      id: t.id, name: t.name, neighbors: t.neighbors, capacity: t.capacity, continent: t.continent,
       owner: -1, units: [],
     }));
+    this.continents = map.continents.map((c) => ({ id: c.id, name: c.name, territories: c.territories, entries: c.entries, bonus: c.bonus }));
     this.current = 0;
-    this.phase = 'buy';
+    this.phase = 'setup';
     this.turn = 1;
     this.winner = null;
     this.listeners = new Set();
@@ -41,24 +42,89 @@ export class Game {
     });
   }
 
+  // ---------- Opstelfase ----------
+  /**
+   * Start de opstelling: om de beurt zet elke speler draftPerTurn soldaten bij in eigen gebieden
+   * (max. draftMaxPerTerritory per gebied). Speler 1 begint; de laatste speler zet als laatste bij en kan reageren,
+   * als compensatie voor het voordeel van speler 1 om als eerste aan te vallen.
+   */
+  beginDraft() {
+    const P = this.players.length;
+    const step = RULES.draftPerTurn;
+    let total = step * Math.round((this.territories.length / P) * RULES.draftPerTerritory / step);
+    const minOwned = Math.min(...this.players.map((p) => this.owned(p.id).length));
+    total = Math.max(step, Math.min(total, minOwned * (RULES.draftMaxPerTerritory - RULES.startUnitsPerTerritory)));
+    this.draftTotal = total;
+    for (const p of this.players) p.draftLeft = total;
+    this.phase = 'setup';
+    this.current = 0;
+    this.draftTurnLeft = Math.min(step, this.player.draftLeft);
+    this.log(`Opstelling: iedereen zet om de beurt ${step} soldaten bij, ${total} in totaal (max. ${RULES.draftMaxPerTerritory} per gebied).`);
+    this.emit('draft');
+  }
+
+  canDraft(tid) {
+    const t = this.t(tid);
+    return this.phase === 'setup' && t.owner === this.current && this.draftTurnLeft > 0
+      && t.units.length < RULES.draftMaxPerTerritory && this.free(t) >= UNITS.soldaat.size;
+  }
+
+  draftPlace(tid) {
+    if (!this.canDraft(tid)) return false;
+    const p = this.player;
+    this.t(tid).units.push(makeUnit('soldaat'));
+    p.draftLeft--; this.draftTurnLeft--;
+    this.emit('drop', { tid, type: 'soldaat' });
+    this.emit('units', { tids: [tid] });
+    const stuck = !this.owned(p.id).some((t) => this.canDraft(t.id));
+    if (this.draftTurnLeft === 0 || stuck) this.nextDraftPlayer();
+    return true;
+  }
+
+  nextDraftPlayer() {
+    const P = this.players.length;
+    for (let k = 1; k <= P; k++) {
+      const n = (this.current + k) % P;
+      const p = this.players[n];
+      if (p.draftLeft <= 0) continue;
+      const prev = this.current;
+      this.current = n;
+      this.draftTurnLeft = Math.min(RULES.draftPerTurn, p.draftLeft);
+      if (!this.owned(n).some((t) => this.canDraft(t.id))) { p.draftLeft = 0; this.current = prev; continue; }
+      this.emit('draft');
+      return;
+    }
+    // iedereen is klaar: het echte spel begint bij speler 1
+    this.current = 0;
+    this.turn = 1;
+    this.log('Opstelling voltooid. De strijd begint!', 'good');
+    this.startTurn();
+  }
+
   get player() { return this.players[this.current]; }
   t(id) { return this.territories[id]; }
   owned(pid) { return this.territories.filter((t) => t.owner === pid); }
   used(t) { return t.units.reduce((s, u) => s + UNITS[u.type].size, 0); }
   free(t) { return t.capacity - this.used(t); }
 
-  income(pid) {
-    const own = this.owned(pid);
-    let inc = RULES.baseIncome + own.length * RULES.incomePerTerritory;
-    for (const t of own) if (t.bonus) inc += BONUSES[t.bonus].income || 0;
-    return inc;
+  /** Continenten die volledig in bezit zijn van deze speler. */
+  heldContinents(pid) {
+    return this.continents.filter((c) => c.territories.every((id) => this.t(id).owner === pid));
+  }
+  continentOwner(cid) {
+    const c = this.continents.find((x) => x.id === cid);
+    const o = this.t(c.territories[0]).owner;
+    return c.territories.every((id) => this.t(id).owner === o) ? o : -1;
   }
 
-  /** Eenheden die gebouwen (kazerne, fabriek) deze beurt leveren. */
-  production(pid) {
-    const out = [];
-    for (const t of this.owned(pid)) if (t.bonus && BONUSES[t.bonus].produces) out.push(...BONUSES[t.bonus].produces);
-    return out;
+  /** Inkomen aan het begin van de beurt: alleen continentbonussen. */
+  income(pid) {
+    return this.heldContinents(pid).reduce((s, c) => s + c.bonus, 0);
+  }
+
+  /** Rustgeld als je deze beurt niet aanvalt. */
+  restGold(pid) {
+    return this.owned(pid).length * RULES.restGoldPerTerritory;
   }
 
   startTurn() {
@@ -67,31 +133,19 @@ export class Game {
     p.attacked = false;
     this.lastIncome = this.income(p.id);
     p.gold += this.lastIncome;
-    const prod = this.production(p.id);
-    p.reserve.push(...prod);
     this.phase = 'buy';
-    const parts = [];
-    if (this.lastIncome) parts.push(`${this.lastIncome} geld`);
-    if (prod.length) parts.push(prod.map((k) => UNITS[k].name.toLowerCase()).join(', '));
-    this.log(`Beurt ${this.turn}: <b style="color:${p.color}">${p.name}</b> ontvangt ${parts.join(' + ') || 'niets'}.`);
+    const held = this.heldContinents(p.id);
+    this.log(`Beurt ${this.turn}: <b style="color:${p.color}">${p.name}</b>` + (held.length
+      ? ` ontvangt ${this.lastIncome} geld voor ${held.map((c) => c.name).join(', ')}.` : ' is aan zet.'));
     this.emit('turn');
   }
 
-  /** Rustbonus: willekeurige versterking voor wie deze beurt niet aanviel. */
+  /** Rustgeld: wie deze beurt niet aanviel, krijgt geld per gebied. */
   grantRestBonus(p) {
-    const total = REINFORCEMENTS.reduce((s, r) => s + r.weight, 0);
-    let x = Math.random() * total;
-    const r = REINFORCEMENTS.find((r) => (x -= r.weight) < 0) || REINFORCEMENTS[0];
-    let what = r.name;
-    if (r.key === 'buster') p.busters++;
-    if (r.key === 'geld') { p.gold += r.amount; what += ` (+${r.amount})`; }
-    if (r.key === 'units') {
-      const units = r.options[Math.floor(Math.random() * r.options.length)];
-      p.reserve.push(...units);
-      what += `: ${units.length}× ${UNITS[units[0]].name.toLowerCase()}`;
-    }
-    this.log(`${r.icon} <b style="color:${p.color}">${p.name}</b> viel niet aan en krijgt <b>${what}</b>.`, 'good');
-    this.emit('reinforcement', { pid: p.id, reinforcement: r, text: what });
+    const amount = this.restGold(p.id);
+    p.gold += amount;
+    this.log(`💰 <b style="color:${p.color}">${p.name}</b> viel niet aan en krijgt <b>${amount} geld</b> rustgeld.`, 'good');
+    this.emit('rest', { pid: p.id, amount });
   }
 
   nextPhase() {
@@ -129,30 +183,22 @@ export class Game {
     return true;
   }
 
-  // ---------- Reserve droppen (gratis eenheden, vrij te plaatsen) ----------
-  canPlace(tid, type) {
-    const t = this.t(tid);
-    return this.phase === 'buy' && t.owner === this.current && this.player.reserve.includes(type) && this.free(t) >= UNITS[type].size;
+  // ---------- Ondersteuning (kopen in de koopfase, inzetten bij een aanval) ----------
+  canBuySupport(key) {
+    return this.phase === 'buy' && this.player.gold >= SUPPORTS[key].cost;
   }
-  place(tid, type) {
-    if (!this.canPlace(tid, type)) return false;
-    const r = this.player.reserve;
-    r.splice(r.indexOf(type), 1);
-    this.t(tid).units.push(makeUnit(type));
-    this.emit('drop', { tid, type });
-    this.emit('units', { tids: [tid] });
+  buySupport(key) {
+    if (!this.canBuySupport(key)) return false;
+    this.player.gold -= SUPPORTS[key].cost;
+    this.player.support[key]++;
+    this.emit('support', { pid: this.current });
     return true;
   }
-
-  // ---------- Bunker buster ----------
-  /** Het verdedigingswerk dat een buster zou slopen (bunker eerst). */
-  busterVictim(tid) {
+  /** Ondersteuning die de huidige speler bij een aanval op dit gebied kan inzetten. */
+  usableSupport(tid) {
     const t = this.t(tid);
-    return t.units.find((u) => u.type === 'bunker') || t.units.find((u) => !UNITS[u.type].mobile) || null;
-  }
-  /** Kan de huidige speler bij een aanval op dit gebied een buster meesturen? */
-  canBuster(tid) {
-    return this.phase === 'attack' && this.player.busters > 0 && this.t(tid).owner !== this.current && !!this.busterVictim(tid);
+    if (this.phase !== 'attack' || t.owner === this.current) return [];
+    return Object.keys(SUPPORTS).filter((k) => this.player.support[k] > 0 && supportUseful(k, t.units));
   }
 
   // ---------- Aanvallen ----------
@@ -173,29 +219,31 @@ export class Game {
   }
 
   /**
-   * Start een aanval. Met opts.buster wordt eerst een bunker buster afgevuurd;
-   * was dat het laatste verdedigingswerk zonder andere verdedigers, dan is het gebied direct veroverd.
+   * Start een aanval. Meegestuurde ondersteuning (opts.support: lijst met sleutels) slaat eerst toe;
+   * zijn er daarna geen verdedigers meer, dan is het gebied direct veroverd.
    */
   startBattle(srcId, tgtId, units, opts = {}) {
     this.player.attacked = true;
     const src = this.t(srcId), tgt = this.t(tgtId);
-    let busted = null;
-    if (opts.buster && this.canBuster(tgtId)) {
-      const victim = this.busterVictim(tgtId);
-      tgt.units.splice(tgt.units.indexOf(victim), 1);
-      this.player.busters--;
-      busted = victim.type;
-      this.log(`💣 <b style="color:${this.player.color}">${this.player.name}</b> vuurt een bunker buster af en sloopt een ${UNITS[busted].name.toLowerCase()} in ${tgt.name}.`);
-      this.emit('buster', { tid: tgtId, type: busted });
+    const strikes = [];
+    for (const key of opts.support || []) {
+      if (!this.usableSupport(tgtId).includes(key)) continue;
+      this.player.support[key]--;
+      const killed = applySupport(key, tgt.units);
+      strikes.push({ key, killed });
+      const sp = SUPPORTS[key];
+      this.log(`${sp.icon} <b style="color:${this.player.color}">${this.player.name}</b> zet een ${sp.name.toLowerCase()} in op ${tgt.name}: `
+        + (killed.length ? killed.map((k) => UNITS[k].name.toLowerCase()).join(', ') + ' uitgeschakeld.' : 'geen eenheden uitgeschakeld.'));
+      this.emit('strike', { tid: tgtId, key, killed });
     }
     const battle = {
       src: srcId, tgt: tgtId, attacker: src.owner, defender: tgt.owner,
-      att: units, def: tgt.units, fort: tgt.bonus === 'fort',
+      att: units, def: tgt.units,
       rounds: [], done: false, result: null,
-      startAtt: units.length, startDef: tgt.units.length, busted,
+      startAtt: units.length, startDef: tgt.units.length, strikes,
     };
     this.emit('battleStart', battle);
-    if (busted) {
+    if (strikes.length) {
       // geen verdedigers meer over: direct veroverd
       if (!battle.def.length) this.conquer(battle);
       this.emit('units', { tids: [srcId, tgtId] });
@@ -207,7 +255,7 @@ export class Game {
     if (b.done) return null;
     const src = this.t(b.src);
     const before = new Set(b.att);
-    const round = resolveRound(b.att, b.def, { fort: b.fort });
+    const round = resolveRound(b.att, b.def);
     // verwijder gesneuvelde aanvallers ook uit het brongebied
     const alive = new Set(b.att);
     src.units = src.units.filter((u) => !before.has(u) || alive.has(u));
@@ -250,6 +298,12 @@ export class Game {
     tgt.units = [...moving];
     this.endBattle(b, 'won');
     this.emit('owner', { tid: tgt.id });
+    const cont = this.continents.find((c) => c.id === tgt.continent);
+    if (cont && this.continentOwner(cont.id) === b.attacker) {
+      const a = this.players[b.attacker];
+      this.log(`🏆 <b style="color:${a.color}">${a.name}</b> bezit nu heel ${cont.name} (+${cont.bonus} per beurt)!`, 'good');
+      this.emit('continent', { cid: cont.id, pid: b.attacker });
+    }
     this.checkElimination(prevOwner, b.attacker);
   }
 
@@ -259,6 +313,7 @@ export class Game {
     p.alive = false;
     this.players[by].gold += p.gold;
     p.gold = 0;
+    for (const k of Object.keys(p.support)) { this.players[by].support[k] += p.support[k]; p.support[k] = 0; }
     this.log(`☠️ ${p.name} is uitgeschakeld!`, 'bad');
     this.emit('eliminated', { pid, by });
     const alive = this.players.filter((x) => x.alive);

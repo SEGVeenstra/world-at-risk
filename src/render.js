@@ -4,8 +4,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DIRS, hexKey } from './map.js';
-import { UNITS, UNIT_ORDER, BONUSES } from './config.js';
-import { createUnitModel, createBonusModel, createParachute } from './models.js';
+import { UNITS, UNIT_ORDER } from './config.js';
+import { createUnitModel, createParachute } from './models.js';
 
 const NEUTRAL = new THREE.Color('#8a8f98');
 // Eén gedeelde vlag-geometrie; de golfbeweging wordt per frame bijgewerkt
@@ -175,7 +175,9 @@ export class Renderer {
       let minZc = Infinity, sx = 0;
       for (const h of hs) { minZc = Math.min(minZc, h.z); sx += h.x; }
       const div = document.createElement('div');
-      div.className = 'clabel'; div.textContent = c.name;
+      div.className = 'clabel';
+      this.contLabels ||= {};
+      this.contLabels[c.id] = div;
       const lbl = new CSS2DObject(div);
       lbl.position.set(sx / hs.length, 0.2, minZc - 1.6);
       this.scene.add(lbl);
@@ -216,7 +218,7 @@ export class Renderer {
           borderGeos.push(b);
         }
         const nearCenter = Math.hypot(h.x - t.center.x, h.z - t.center.z) < 2.2;
-        if (!nearCenter && h !== t.bonusHex && rnd() < 0.12) {
+        if (!nearCenter && rnd() < 0.12) {
           const s = 0.6 + rnd() * 0.5;
           dummy.position.set(h.x + (rnd() - 0.5) * 0.8, h.h, h.z + (rnd() - 0.5) * 0.8);
           dummy.scale.set(s, s, s);
@@ -251,14 +253,6 @@ export class Renderer {
       flagGroup.add(plinth, pole, knob, cloth);
       flagGroup.rotation.y = -0.5;
       this.scene.add(flagGroup);
-
-      if (t.bonus) {
-        const bm = createBonusModel(t.bonus);
-        bm.position.set(t.bonusHex.x, t.bonusHex.h, t.bonusHex.z);
-        bm.rotation.y = rnd() * Math.PI;
-        bm.scale.setScalar(1.3);
-        this.scene.add(bm);
-      }
 
       const div = document.createElement('div');
       div.className = 'tlabel';
@@ -343,8 +337,7 @@ export class Renderer {
       const used = game.used(t);
       const badges = UNIT_ORDER.filter((k) => counts[k]).map((k) =>
         `<span class="ub ${UNITS[k].mobile ? '' : 'static'}" title="${UNITS[k].name}">${UNITS[k].short}<i>${counts[k]}</i></span>`).join('');
-      const bonus = t.bonus ? `<span class="bonus" title="${BONUSES[t.bonus].name}: ${BONUSES[t.bonus].desc}">${BONUSES[t.bonus].icon}</span>` : '';
-      r.div.innerHTML = `<div class="tn" style="border-color:${owner?.color || '#888'}">${bonus}${t.name} <span class="cap ${used >= t.capacity ? 'full' : ''}">${used}/${t.capacity}</span></div><div class="ubs">${badges}</div>`;
+      r.div.innerHTML = `<div class="tn" style="border-color:${owner?.color || '#888'}">${t.name} <span class="cap ${used >= t.capacity ? 'full' : ''}">${used}/${t.capacity}</span></div><div class="ubs">${badges}</div>`;
     }
   }
 
@@ -471,22 +464,72 @@ export class Renderer {
   }
 
   /** Explosie van de bunker buster. */
-  explode(tid) {
-    const t = this.map.territories[tid];
-    const p = new THREE.Vector3(t.center.x, t.center.h + 0.3, t.center.z);
-    const fire = new THREE.Mesh(new THREE.SphereGeometry(0.5, 14, 10), new THREE.MeshBasicMaterial({ color: '#ffb347', transparent: true }));
-    const bomb = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.35, 3, 8), new THREE.MeshStandardMaterial({ color: '#333' }));
-    fire.position.copy(p); fire.visible = false;
+  explode(tid) { const t = this.map.territories[tid]; this.explodeAt(new THREE.Vector3(t.center.x, t.center.h + 0.3, t.center.z)); this.flash(tid, '#ff8c00'); }
+
+  /** Projectiel dat van `from` (standaard: recht van boven) naar p vliegt en ontploft. */
+  explodeAt(p, { delay = 0, size = 1, from = null, color = '#333' } = {}) {
+    const fire = new THREE.Mesh(new THREE.SphereGeometry(0.5 * size, 14, 10), new THREE.MeshBasicMaterial({ color: '#ffb347', transparent: true }));
+    const bomb = new THREE.Mesh(new THREE.CapsuleGeometry(0.1 * size, 0.35 * size, 3, 8), new THREE.MeshStandardMaterial({ color }));
+    const start = from ? from.clone() : p.clone().add(new THREE.Vector3(0, 10, 0));
+    bomb.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), start.clone().sub(p).normalize());
+    fire.position.copy(p); fire.visible = false; bomb.visible = false;
     this.scene.add(fire, bomb);
-    this.effects.push({ t: 0, duration: 1.4, update: (time) => {
-      if (time < 0.5) { bomb.position.set(p.x, p.y + 10 * (1 - time / 0.5) ** 1.5, p.z); return; }
+    this.effects.push({ t: 0, duration: delay + 1.4, update: (time) => {
+      const tt = time - delay;
+      if (tt < 0) return;
+      if (tt < 0.5) { bomb.visible = true; bomb.position.lerpVectors(start, p, (tt / 0.5) ** 1.5); return; }
       bomb.visible = false; fire.visible = true;
-      const k = (time - 0.5) / 0.9;
+      const k = Math.min(1, (tt - 0.5) / 0.9);
       fire.scale.setScalar(0.3 + k * 3);
       fire.material.color.setHSL(0.08 - k * 0.08, 1, 0.6 - k * 0.4);
       fire.material.opacity = 1 - k;
     }, dispose: () => { this.scene.remove(fire, bomb); fire.geometry.dispose(); bomb.geometry.dispose(); } });
+  }
+
+  /** Visueel effect per type ondersteuning. */
+  strike(tid, key) {
+    const t = this.map.territories[tid];
+    const c = new THREE.Vector3(t.center.x, t.center.h + 0.3, t.center.z);
+    const spots = (n) => [...t.hexes].sort(() => Math.random() - 0.5).slice(0, n).map((h) => new THREE.Vector3(h.x, h.h + 0.2, h.z));
+    if (key === 'buster') this.explodeAt(c, { size: 1.2 });
+    if (key === 'atraket') this.explodeAt(c, { from: c.clone().add(new THREE.Vector3(-9, 4, 3)), color: '#4d5a3a' });
+    if (key === 'luchtaanval') {
+      this.plane(c);
+      spots(2).forEach((p, i) => this.explodeAt(p, { delay: 0.6 + i * 0.25, size: 0.9 }));
+    }
+    if (key === 'tapijt') {
+      this.plane(c, 1.3);
+      spots(Math.min(9, t.hexes.length)).forEach((p, i) => this.explodeAt(p, { delay: 0.4 + i * 0.12, size: 0.8 }));
+    }
     this.flash(tid, '#ff8c00');
+  }
+
+  /** Vliegtuig dat over een punt heen vliegt. */
+  plane(target, scale = 1) {
+    const grp = new THREE.Group();
+    const m = new THREE.MeshStandardMaterial({ color: '#59616b', flatShading: true });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.08, 1.4, 8).rotateZ(Math.PI / 2), m);
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.04, 1.6), m);
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.3, 0.04), m); tail.position.set(-0.6, 0.15, 0);
+    grp.add(body, wing, tail);
+    grp.scale.setScalar(1.4 * scale);
+    const from = target.clone().add(new THREE.Vector3(-16, 6, 4)), to = target.clone().add(new THREE.Vector3(16, 6, -4));
+    grp.lookAt(to); grp.rotateY(-Math.PI / 2);
+    this.scene.add(grp);
+    this.effects.push({ t: 0, duration: 1.8, update: (time) => { grp.position.lerpVectors(from, to, time / 1.8); },
+      dispose: () => { this.scene.remove(grp); } });
+  }
+
+  /** Continentnamen met bonus; gekleurd als één speler het hele continent bezit. */
+  syncContinents(game) {
+    for (const c of game.continents) {
+      const div = this.contLabels?.[c.id];
+      if (!div) continue;
+      const o = game.continentOwner(c.id);
+      div.innerHTML = `${c.name} <span class="cb">+${c.bonus}</span>`;
+      div.style.color = o >= 0 ? game.players[o].color : '';
+      div.classList.toggle('held', o >= 0);
+    }
   }
 
   focus(tid) {

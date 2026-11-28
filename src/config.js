@@ -4,20 +4,32 @@ export const RULES = {
   attackDice: 3,          // max. aantal dobbelstenen (eenheden) van de aanvaller per ronde
   defendDice: 2,          // max. aantal dobbelstenen van de verdediger per ronde (Risk-stijl: aanvaller licht voordeel)
   tiesGoTo: 'defender',   // bij gelijke worp wint de verdediger
-  baseIncome: 0,          // geen vast inkomen: geld komt uit gebouwen en de rustbonus
-  incomePerTerritory: 0,
-  startGold: 12,
-  startUnitsPerTerritory: 2,
-  fortDefenseBonus: 1,
+  startGold: 0,
+  startUnitsPerTerritory: 1,
+  // Opstelfase: om de beurt soldaten bijzetten, voor iedereen evenveel
+  draftPerTurn: 2,
+  draftPerTerritory: 1.5,   // totaal per speler ≈ 1,5 × (gebieden / spelers), afgerond op een veelvoud van draftPerTurn
+  draftMaxPerTerritory: 5,  // max. soldaten per gebied tijdens de opstelling
+  // Rustgeld: wie een beurt niet aanvalt, krijgt aan het eind geld per gebied dat hij bezit
+  restGoldPerTerritory: 1,
+  // Continentbonus (elke ronde, als je alle gebieden bezit): hoe meer gebieden en toegangen, hoe meer geld
+  continentBonus: { perTerritory: 0.5, perEntry: 1, offset: -1, min: 1 },
 };
 
-// Rustbonus: wie een beurt niet aanvalt, krijgt aan het eind van de beurt één willekeurige versterking.
-export const REINFORCEMENTS = [
-  { key: 'buster', name: 'Bunker buster', icon: '💣', weight: 1, desc: 'Stuur mee bij een aanval: sloopt vooraf één bunker of antitankgeschut. Was dat de enige verdediger, dan win je direct.' },
-  { key: 'geld', name: 'Oorlogskas', icon: '💰', weight: 1, amount: 6, desc: '+6 geld.' },
-  { key: 'units', name: 'Versterking', icon: '🪂', weight: 1, desc: 'Gratis eenheden om te droppen.',
-    options: [['soldaat', 'soldaat', 'soldaat'], ['raket', 'raket'], ['tank']] },
-];
+/** Continentbonus op basis van moeilijkheid: aantal gebieden en aantal toegangen (grensgebieden). */
+export function continentBonus(territories, entries) {
+  const c = RULES.continentBonus;
+  return Math.max(c.min, Math.round(territories * c.perTerritory + entries * c.perEntry + c.offset));
+}
+
+// Ondersteuning: koop je in de koopfase, en stuur je mee met een aanval. Slaat toe vóór het gevecht.
+export const SUPPORTS = {
+  buster: { key: 'buster', name: 'Bunker buster', icon: '💣', cost: 4, desc: 'Sloopt één bunker of antitankgeschut.' },
+  atraket: { key: 'atraket', name: 'Antitankraket', icon: '🚀', cost: 4, desc: 'Schakelt één tank volledig uit.' },
+  luchtaanval: { key: 'luchtaanval', name: 'Luchtaanval', icon: '✈️', cost: 5, desc: 'Schakelt tot 2 infanteristen uit (soldaten of raketsoldaten).' },
+  tapijt: { key: 'tapijt', name: 'Tapijtbombardement', icon: '💥', cost: 8, desc: 'Elke verdediger heeft 50% kans om 1 leven te verliezen.' },
+};
+export const SUPPORT_ORDER = ['buster', 'atraket', 'luchtaanval', 'tapijt'];
 
 // cls: infanterie (inf), pantser (armor) of verdedigingswerk (struct)
 // strong: extra punten op de worp tegen een tegenstander van die klasse
@@ -57,17 +69,6 @@ export const UNITS = {
 export const UNIT_ORDER = ['soldaat', 'raket', 'tank', 'bunker', 'pak'];
 
 export const CLASS_NAMES = { inf: 'infanterie', armor: 'pantser', struct: 'verdedigingswerk' };
-
-export const BONUSES = {
-  olie: { key: 'olie', name: 'Olieveld', icon: '🛢️', income: 3, desc: '+3 geld per beurt' },
-  stad: { key: 'stad', name: 'Stad', icon: '🏙️', income: 2, desc: '+2 geld per beurt' },
-  fort: { key: 'fort', name: 'Fort', icon: '🏰', income: 0, defense: 1, desc: '+1 op alle verdedigingsworpen' },
-  kazerne: { key: 'kazerne', name: 'Kazerne', icon: '⛺', income: 0, produces: ['soldaat', 'soldaat'], desc: 'Elke beurt 2 soldaten om vrij te droppen' },
-  fabriek: { key: 'fabriek', name: 'Fabriek', icon: '🏭', income: 0, produces: ['tank'], desc: 'Elke beurt 1 tank om vrij te droppen' },
-};
-
-// Aantal gebouwen per kaart
-export const BONUS_COUNTS = [['olie', 4], ['stad', 4], ['kazerne', 3], ['fabriek', 2], ['fort', 3]];
 
 export const PLAYER_PRESETS = [
   { name: 'Jij', color: '#3b82f6' },

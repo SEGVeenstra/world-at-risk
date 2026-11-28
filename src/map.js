@@ -2,7 +2,7 @@
 // Sommige continenten hangen via een landbrug aan elkaar (zoals Europa en Azië),
 // andere zijn alleen via zeeroutes bereikbaar.
 import { mulberry32, shuffle } from './rng.js';
-import { TERRITORY_NAMES, BONUS_COUNTS } from './config.js';
+import { TERRITORY_NAMES, continentBonus } from './config.js';
 
 const SQ3 = Math.sqrt(3);
 export const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
@@ -87,9 +87,9 @@ export function generateMap(seed, opts = {}) {
     const s = slots[k], gx = s % cols, gy = Math.floor(s / cols);
     continents.push({
       id: k, gx, gy,
-      x: minX + (gx + 0.5) * cw + (rng() - 0.5) * cw * 0.25,
-      z: minZ + (gy + 0.5) * ch + (rng() - 0.5) * ch * 0.25,
-      r: Math.min(cw, ch) * (0.3 + rng() * 0.16),
+      x: minX + (gx + 0.5) * cw + (rng() - 0.5) * cw * 0.16,
+      z: minZ + (gy + 0.5) * ch + (rng() - 0.5) * ch * 0.16,
+      r: Math.min(cw, ch) * (0.4 + rng() * 0.12),
       stretch: 0.75 + rng() * 0.5, rot: rng() * Math.PI,
       harm: Array.from({ length: 3 }, (_, i) => ({ k: i + 2, a: (0.08 + rng() * 0.1) / (i + 1) * 1.6, p: rng() * Math.PI * 2 })),
       name: CONTINENT_NAMES[k % CONTINENT_NAMES.length],
@@ -111,7 +111,7 @@ export function generateMap(seed, opts = {}) {
       const v = contField(c, h.x, h.z);
       if (v > bv) { second = bv; bv = v; best = c.id; } else if (v > second) second = v;
     }
-    if (bv > 0 && second < -0.1) { h.land = true; h.cont = best; }
+    if (bv > 0 && second < -0.05) { h.land = true; h.cont = best; }
   }
   // per continent alleen de grootste samenhangende massa
   for (const c of continents) {
@@ -140,17 +140,12 @@ export function generateMap(seed, opts = {}) {
   }
   pairs.sort((x, y) => x.d - y.d);
 
-  // --- Landbruggen: 2 tot 3 korte verbindingen worden land (zoals Europa–Azië) ---
-  const nBridges = opts.bridges ?? (2 + (rng() < 0.5 ? 1 : 0));
+  // --- Smalle landverbindingen (1 hex breed) tussen naburige continenten ---
+  const parent = continents.map((_, i) => i);
+  const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
+  const MAX_BRIDGE = opts.maxBridge ?? 7;
   const bridged = [];
-  for (const p of pairs) {
-    if (bridged.length >= nBridges) break;
-    if (p.d > 9) continue;
-    // niet alle continenten aan één cluster hangen: max. 3 continenten per landmassa
-    const sizeOf = (id) => { const set = new Set([id]); let grow = true; while (grow) { grow = false; for (const q of bridged) { if (set.has(q.a) !== set.has(q.b)) { set.add(q.a); set.add(q.b); grow = true; } } } return set; };
-    const sa = sizeOf(p.a), sb = sizeOf(p.b);
-    if (sa.has(p.b) || sa.size + sb.size > 3) continue;
-    // trek een lijn van hexen tussen beide kustpunten
+  const drawBridge = (p) => {
     const steps = Math.max(1, p.d);
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
@@ -159,17 +154,24 @@ export function generateMap(seed, opts = {}) {
       let rq = Math.round(fq), rr = Math.round(fr), rs = Math.round(-fq - fr);
       const dq = Math.abs(rq - fq), dr = Math.abs(rr - fr), ds = Math.abs(rs + fq + fr);
       if (dq > dr && dq > ds) rq = -rr - rs; else if (dr > ds) rr = -rq - rs;
-      const line = [hexes.get(hexKey(rq, rr))];
-      // brug iets breder maken
-      if (i > 0 && i < steps && rng() < 0.6) line.push(neighborsOf(line[0])[Math.floor(rng() * 6)]);
-      for (const h of line) {
-        if (!h || h.land) continue;
-        h.land = true;
-        h.cont = t < 0.5 ? p.a : p.b;
-      }
+      const h = hexes.get(hexKey(rq, rr));
+      if (!h || h.land) continue;
+      h.land = true; h.bridge = true;
+      h.cont = t < 0.5 ? p.a : p.b;
     }
     bridged.push(p);
+  };
+  // eerst een opspannende boom van landverbindingen (kortste eerst)
+  for (const p of pairs) {
+    if (p.d > MAX_BRIDGE) continue;
+    const ra = find(p.a), rb = find(p.b);
+    if (ra === rb) continue;
+    parent[ra] = rb;
+    drawBridge(p);
   }
+  // soms één extra korte verbinding voor een rondje (meer strategische keuzes)
+  const loop = pairs.find((p) => !bridged.includes(p) && p.d <= 4);
+  if (loop && rng() < 0.6) drawBridge(loop);
 
   const land = all.filter((h) => h.land);
 
@@ -253,47 +255,41 @@ export function generateMap(seed, opts = {}) {
     sx /= G.hexes.length; sz /= G.hexes.length;
     const score = (h) => (depth.get(h) || 1) * 1.2 - Math.hypot(h.x - sx, h.z - sz) * 0.25;
     const center = [...G.hexes].sort((a, b) => score(b) - score(a))[0];
-    const bonusHex = [...G.hexes]
-      .filter((h) => hexDist(h, center) >= 2)
-      .sort((a, b) => (Math.abs(hexDist(a, center) - 2.5) - (depth.get(a) || 1) * 0.5) - (Math.abs(hexDist(b, center) - 2.5) - (depth.get(b) || 1) * 0.5))[0] || G.hexes.find((h) => h !== center) || center;
-    return { id, name: names[id % names.length], continent: G.cont, hexes: G.hexes, center, bonusHex, cx: sx, cz: sz, neighbors: new Set(), capacity: 0, bonus: null };
+    return { id, name: names[id % names.length], continent: G.cont, hexes: G.hexes, center, cx: sx, cz: sz, neighbors: new Set(), capacity: 0 };
   });
   for (const t of territories) for (const h of t.hexes) for (const n of neighborsOf(h)) if (n.land && n.tid !== t.id) t.neighbors.add(n.tid);
 
-  // --- Zeeroutes: verbind de landmassa's (MST), plus een paar extra ---
-  const comp = new Map(); // continent -> landmassa
-  const parent = continents.map((_, i) => i);
-  const find = (x) => (parent[x] === x ? x : (parent[x] = find(parent[x])));
-  for (const b of bridged) parent[find(b.a)] = find(b.b);
+  // --- Zeeroutes: alleen waar nodig, plus hooguit één extra overtocht ---
   const chosen = [], rest = [];
   for (const p of pairs) {
     if (bridged.includes(p)) continue;
     const ra = find(p.a), rb = find(p.b);
     if (ra !== rb) { parent[ra] = rb; chosen.push(p); } else rest.push(p);
   }
-  const maxD = Math.max(...chosen.map((p) => p.d), 1);
-  for (const p of rest.slice(0, opts.extraLinks ?? 2)) if (p.d <= maxD * 1.4) chosen.push(p);
+  const directlyLinked = (p) => bridged.some((q) => (q.a === p.a && q.b === p.b) || (q.a === p.b && q.b === p.a));
+  const extra = rest.filter((p) => !directlyLinked(p) && p.d <= 12);
+  if (chosen.length < 2 && extra.length && rng() < 0.75) chosen.push(extra[Math.floor(rng() * Math.min(3, extra.length))]);
   const links = chosen.map((p) => {
     const ta = p.ha.tid, tb = p.hb.tid;
     territories[ta].neighbors.add(tb); territories[tb].neighbors.add(ta);
     return { a: ta, b: tb, pa: { x: p.ha.x, z: p.ha.z }, pb: { x: p.hb.x, z: p.hb.z } };
   });
-  for (const c of continents) comp.set(c.id, find(c.id));
 
-  // --- Capaciteit en bonussen ---
+  // --- Capaciteit ---
   const sizes = territories.map((t) => t.hexes.length);
   const minS = Math.min(...sizes), maxS = Math.max(...sizes);
   for (const t of territories) {
     const f = maxS === minS ? 0.5 : (t.hexes.length - minS) / (maxS - minS);
     t.capacity = Math.round(8 + f * 12);
   }
-  const order = shuffle(territories.map((t) => t.id), rng);
-  let oi = 0;
-  for (const [key, count] of BONUS_COUNTS) for (let k = 0; k < count && oi < order.length; k++) territories[order[oi++]].bonus = key;
-
   for (const h of land) h.h = 0.45 + rng() * 0.12;
   for (const t of territories) t.neighbors = [...t.neighbors];
   for (const c of continents) c.territories = territories.filter((t) => t.continent === c.id).map((t) => t.id);
+  // Continentbonus: grensgebieden (toegangen) maken een continent lastiger te houden
+  for (const c of continents) {
+    c.entries = c.territories.filter((id) => territories[id].neighbors.some((n) => territories[n].continent !== c.id)).length;
+    c.bonus = continentBonus(c.territories.length, c.entries);
+  }
   const usedContinents = continents.filter((c) => c.territories.length);
 
   return {
