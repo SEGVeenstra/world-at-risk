@@ -5,7 +5,7 @@ import { CSS2DRenderer, CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRe
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DIRS, hexKey } from './map.js';
 import { UNITS, UNIT_ORDER, BONUSES } from './config.js';
-import { createUnitModel, createBonusModel } from './models.js';
+import { createUnitModel, createBonusModel, createParachute } from './models.js';
 
 const NEUTRAL = new THREE.Color('#8a8f98');
 
@@ -238,6 +238,7 @@ export class Renderer {
 
   /** Synchroniseer eigenaarskleuren, eenheden en labels met de spelstatus. */
   sync(game, tids = null) {
+    this.game = game;
     const list = tids ? tids.map((id) => game.t(id)) : game.territories;
     for (const t of list) {
       const r = this.terr[t.id];
@@ -245,10 +246,13 @@ export class Renderer {
       r.targetColor = owner ? new THREE.Color(owner.color) : NEUTRAL.clone();
       const counts = {};
       for (const u of t.units) counts[u.type] = (counts[u.type] || 0) + 1;
-      const sig = (owner?.color || '') + JSON.stringify(counts);
+      // eenheden die nog aan hun parachute hangen tonen we pas na de landing
+      const shown = { ...counts };
+      for (const [k, n] of Object.entries(r.dropping || {})) shown[k] = Math.max(0, (shown[k] || 0) - n);
+      const sig = (owner?.color || '') + JSON.stringify(shown);
       if (sig !== r.sig) {
         r.sig = sig;
-        this.buildUnits(r, counts, owner ? owner.color : '#888');
+        this.buildUnits(r, shown, owner ? owner.color : '#888');
       }
       const used = game.used(t);
       const badges = UNIT_ORDER.filter((k) => counts[k]).map((k) =>
@@ -315,6 +319,80 @@ export class Renderer {
   flash(tid, color = '#ffffff') {
     const r = this.terr[tid];
     this.effects.push({ t: 0, duration: 0.8, update: (t) => { r.flash = { color: new THREE.Color(color), k: 1 - t / 0.8 }; }, dispose: () => { r.flash = null; } });
+  }
+
+  /** Eenheid die aan een parachute naar het gebied zweeft. */
+  drop(tid, type, color, speed = 1) {
+    const r = this.terr[tid];
+    const t = this.map.territories[tid];
+    r.dropping ||= {};
+    r.dropping[type] = (r.dropping[type] || 0) + 1;
+    r.dropQueue = (r.dropQueue || 0) + 1;
+    const delay = (r.dropQueue - 1) * 0.18 * speed;
+    const unitColor = '#' + new THREE.Color(color).offsetHSL(0, 0.05, -0.2).getHexString();
+    const grp = new THREE.Group();
+    const unit = createUnitModel(type, unitColor);
+    unit.scale.setScalar(1.8);
+    const chute = createParachute(color);
+    chute.scale.setScalar(type === 'tank' || !UNITS[type].mobile ? 1.5 : 1.1);
+    chute.position.y = 0.15;
+    grp.add(unit, chute);
+    const a = Math.random() * Math.PI * 2, rad = 0.3 + Math.random() * 0.5;
+    const x = t.center.x + Math.cos(a) * rad, z = t.center.z + Math.sin(a) * rad;
+    const ground = t.center.h, startH = 9;
+    const fall = 1.5 * speed, total = delay + fall + 0.35 * speed;
+    grp.visible = false;
+    this.scene.add(grp);
+    let landed = false;
+    this.effects.push({ t: 0, duration: total, update: (time) => {
+      const k = (time - delay) / fall;
+      if (k < 0) return;
+      grp.visible = true;
+      if (k < 1) {
+        const e = 1 - (1 - k) * (1 - k) * 0.6 - 0.4 * (1 - k);
+        grp.position.set(x + Math.sin(time * 3 + a) * 0.25 * (1 - k), ground + startH * (1 - Math.min(1, e)), z);
+        grp.rotation.z = Math.sin(time * 4 + a) * 0.18 * (1 - k);
+      } else {
+        // geland: parachute zakt in en verdwijnt
+        if (!landed) { landed = true; grp.position.y = ground; grp.rotation.z = 0; this.dust(x, ground, z); }
+        const f = Math.min(1, (time - delay - fall) / (0.35 * speed));
+        chute.scale.y = Math.max(0.01, 1 - f);
+        chute.position.x = f * 0.4;
+      }
+    }, dispose: () => {
+      this.scene.remove(grp);
+      r.dropping[type]--;
+      r.dropQueue--;
+      if (this.game) this.sync(this.game, [tid]);
+    } });
+  }
+
+  /** Stofwolkje bij landing. */
+  dust(x, y, z) {
+    const m = new THREE.Mesh(new THREE.RingGeometry(0.1, 0.35, 16), new THREE.MeshBasicMaterial({ color: '#d8cfbf', transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+    m.rotation.x = -Math.PI / 2; m.position.set(x, y + 0.05, z);
+    this.scene.add(m);
+    this.effects.push({ t: 0, duration: 0.5, update: (t) => { m.scale.setScalar(1 + t * 4); m.material.opacity = 0.8 * (1 - t / 0.5); },
+      dispose: () => { this.scene.remove(m); m.geometry.dispose(); m.material.dispose(); } });
+  }
+
+  /** Explosie van de bunker buster. */
+  explode(tid) {
+    const t = this.map.territories[tid];
+    const p = new THREE.Vector3(t.center.x, t.center.h + 0.3, t.center.z);
+    const fire = new THREE.Mesh(new THREE.SphereGeometry(0.5, 14, 10), new THREE.MeshBasicMaterial({ color: '#ffb347', transparent: true }));
+    const bomb = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.35, 3, 8), new THREE.MeshStandardMaterial({ color: '#333' }));
+    fire.position.copy(p); fire.visible = false;
+    this.scene.add(fire, bomb);
+    this.effects.push({ t: 0, duration: 1.4, update: (time) => {
+      if (time < 0.5) { bomb.position.set(p.x, p.y + 10 * (1 - time / 0.5) ** 1.5, p.z); return; }
+      bomb.visible = false; fire.visible = true;
+      const k = (time - 0.5) / 0.9;
+      fire.scale.setScalar(0.3 + k * 3);
+      fire.material.color.setHSL(0.08 - k * 0.08, 1, 0.6 - k * 0.4);
+      fire.material.opacity = 1 - k;
+    }, dispose: () => { this.scene.remove(fire, bomb); fire.geometry.dispose(); bomb.geometry.dispose(); } });
+    this.flash(tid, '#ff8c00');
   }
 
   focus(tid) {

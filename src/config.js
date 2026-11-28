@@ -4,11 +4,20 @@ export const RULES = {
   attackDice: 3,          // max. aantal dobbelstenen (eenheden) van de aanvaller per ronde
   defendDice: 2,          // max. aantal dobbelstenen van de verdediger per ronde (Risk-stijl: aanvaller licht voordeel)
   tiesGoTo: 'defender',   // bij gelijke worp wint de verdediger
-  baseIncome: 3,
-  incomePerTerritory: 1,
+  baseIncome: 0,          // geen vast inkomen: geld komt uit gebouwen en de rustbonus
+  incomePerTerritory: 0,
+  startGold: 12,
   startUnitsPerTerritory: 2,
   fortDefenseBonus: 1,
 };
+
+// Rustbonus: wie een beurt niet aanvalt, krijgt aan het eind van de beurt één willekeurige versterking.
+export const REINFORCEMENTS = [
+  { key: 'buster', name: 'Bunker buster', icon: '💣', weight: 1, desc: 'Stuur mee bij een aanval: sloopt vooraf één bunker of antitankgeschut. Was dat de enige verdediger, dan win je direct.' },
+  { key: 'geld', name: 'Oorlogskas', icon: '💰', weight: 1, amount: 6, desc: '+6 geld.' },
+  { key: 'units', name: 'Versterking', icon: '🪂', weight: 1, desc: 'Gratis eenheden om te droppen.',
+    options: [['soldaat', 'soldaat', 'soldaat'], ['raket', 'raket'], ['tank']] },
+];
 
 // cls: infanterie (inf), pantser (armor) of verdedigingswerk (struct)
 // strong: extra punten op de worp tegen een tegenstander van die klasse
@@ -53,7 +62,12 @@ export const BONUSES = {
   olie: { key: 'olie', name: 'Olieveld', icon: '🛢️', income: 3, desc: '+3 geld per beurt' },
   stad: { key: 'stad', name: 'Stad', icon: '🏙️', income: 2, desc: '+2 geld per beurt' },
   fort: { key: 'fort', name: 'Fort', icon: '🏰', income: 0, defense: 1, desc: '+1 op alle verdedigingsworpen' },
+  kazerne: { key: 'kazerne', name: 'Kazerne', icon: '⛺', income: 0, produces: ['soldaat', 'soldaat'], desc: 'Elke beurt 2 soldaten om vrij te droppen' },
+  fabriek: { key: 'fabriek', name: 'Fabriek', icon: '🏭', income: 0, produces: ['tank'], desc: 'Elke beurt 1 tank om vrij te droppen' },
 };
+
+// Aantal gebouwen per kaart
+export const BONUS_COUNTS = [['olie', 4], ['stad', 4], ['kazerne', 3], ['fabriek', 2], ['fort', 3]];
 
 export const PLAYER_PRESETS = [
   { name: 'Jij', color: '#3b82f6' },

@@ -1,5 +1,5 @@
 // Spelstatus en regels.
-import { UNITS, RULES, BONUSES } from './config.js';
+import { UNITS, RULES, BONUSES, REINFORCEMENTS } from './config.js';
 import { resolveRound } from './combat.js';
 import { shuffle } from './rng.js';
 
@@ -14,7 +14,7 @@ export const PHASE_NAMES = { buy: 'Kopen', attack: 'Aanvallen', move: 'Verplaats
 export class Game {
   constructor(map, players) {
     this.map = map;
-    this.players = players.map((p, i) => ({ id: i, gold: 0, alive: true, ...p }));
+    this.players = players.map((p, i) => ({ id: i, gold: RULES.startGold, alive: true, reserve: [], busters: 0, attacked: false, ...p }));
     this.territories = map.territories.map((t) => ({
       id: t.id, name: t.name, neighbors: t.neighbors, capacity: t.capacity, bonus: t.bonus,
       owner: -1, units: [],
@@ -54,14 +54,44 @@ export class Game {
     return inc;
   }
 
+  /** Eenheden die gebouwen (kazerne, fabriek) deze beurt leveren. */
+  production(pid) {
+    const out = [];
+    for (const t of this.owned(pid)) if (t.bonus && BONUSES[t.bonus].produces) out.push(...BONUSES[t.bonus].produces);
+    return out;
+  }
+
   startTurn() {
     const p = this.player;
     for (const t of this.owned(p.id)) for (const u of t.units) u.moved = false;
+    p.attacked = false;
     this.lastIncome = this.income(p.id);
     p.gold += this.lastIncome;
+    const prod = this.production(p.id);
+    p.reserve.push(...prod);
     this.phase = 'buy';
-    this.log(`Beurt ${this.turn}: <b style="color:${p.color}">${p.name}</b> ontvangt ${this.lastIncome} geld.`);
+    const parts = [];
+    if (this.lastIncome) parts.push(`${this.lastIncome} geld`);
+    if (prod.length) parts.push(prod.map((k) => UNITS[k].name.toLowerCase()).join(', '));
+    this.log(`Beurt ${this.turn}: <b style="color:${p.color}">${p.name}</b> ontvangt ${parts.join(' + ') || 'niets'}.`);
     this.emit('turn');
+  }
+
+  /** Rustbonus: willekeurige versterking voor wie deze beurt niet aanviel. */
+  grantRestBonus(p) {
+    const total = REINFORCEMENTS.reduce((s, r) => s + r.weight, 0);
+    let x = Math.random() * total;
+    const r = REINFORCEMENTS.find((r) => (x -= r.weight) < 0) || REINFORCEMENTS[0];
+    let what = r.name;
+    if (r.key === 'buster') p.busters++;
+    if (r.key === 'geld') { p.gold += r.amount; what += ` (+${r.amount})`; }
+    if (r.key === 'units') {
+      const units = r.options[Math.floor(Math.random() * r.options.length)];
+      p.reserve.push(...units);
+      what += `: ${units.length}× ${UNITS[units[0]].name.toLowerCase()}`;
+    }
+    this.log(`${r.icon} <b style="color:${p.color}">${p.name}</b> viel niet aan en krijgt <b>${what}</b>.`, 'good');
+    this.emit('reinforcement', { pid: p.id, reinforcement: r, text: what });
   }
 
   nextPhase() {
@@ -74,6 +104,7 @@ export class Game {
 
   endTurn() {
     if (this.winner !== null) return;
+    if (!this.player.attacked) this.grantRestBonus(this.player);
     let n = this.current;
     do {
       n = (n + 1) % this.players.length;
@@ -93,8 +124,35 @@ export class Game {
     if (!this.canBuy(tid, type)) return false;
     this.player.gold -= UNITS[type].cost;
     this.t(tid).units.push(makeUnit(type));
+    this.emit('drop', { tid, type });
     this.emit('units', { tids: [tid] });
     return true;
+  }
+
+  // ---------- Reserve droppen (gratis eenheden, vrij te plaatsen) ----------
+  canPlace(tid, type) {
+    const t = this.t(tid);
+    return this.phase === 'buy' && t.owner === this.current && this.player.reserve.includes(type) && this.free(t) >= UNITS[type].size;
+  }
+  place(tid, type) {
+    if (!this.canPlace(tid, type)) return false;
+    const r = this.player.reserve;
+    r.splice(r.indexOf(type), 1);
+    this.t(tid).units.push(makeUnit(type));
+    this.emit('drop', { tid, type });
+    this.emit('units', { tids: [tid] });
+    return true;
+  }
+
+  // ---------- Bunker buster ----------
+  /** Het verdedigingswerk dat een buster zou slopen (bunker eerst). */
+  busterVictim(tid) {
+    const t = this.t(tid);
+    return t.units.find((u) => u.type === 'bunker') || t.units.find((u) => !UNITS[u.type].mobile) || null;
+  }
+  /** Kan de huidige speler bij een aanval op dit gebied een buster meesturen? */
+  canBuster(tid) {
+    return this.phase === 'attack' && this.player.busters > 0 && this.t(tid).owner !== this.current && !!this.busterVictim(tid);
   }
 
   // ---------- Aanvallen ----------
@@ -114,15 +172,34 @@ export class Game {
     return Math.min(a, t.units.length - 1);
   }
 
-  startBattle(srcId, tgtId, units) {
+  /**
+   * Start een aanval. Met opts.buster wordt eerst een bunker buster afgevuurd;
+   * was dat het laatste verdedigingswerk zonder andere verdedigers, dan is het gebied direct veroverd.
+   */
+  startBattle(srcId, tgtId, units, opts = {}) {
+    this.player.attacked = true;
     const src = this.t(srcId), tgt = this.t(tgtId);
+    let busted = null;
+    if (opts.buster && this.canBuster(tgtId)) {
+      const victim = this.busterVictim(tgtId);
+      tgt.units.splice(tgt.units.indexOf(victim), 1);
+      this.player.busters--;
+      busted = victim.type;
+      this.log(`💣 <b style="color:${this.player.color}">${this.player.name}</b> vuurt een bunker buster af en sloopt een ${UNITS[busted].name.toLowerCase()} in ${tgt.name}.`);
+      this.emit('buster', { tid: tgtId, type: busted });
+    }
     const battle = {
       src: srcId, tgt: tgtId, attacker: src.owner, defender: tgt.owner,
       att: units, def: tgt.units, fort: tgt.bonus === 'fort',
       rounds: [], done: false, result: null,
-      startAtt: units.length, startDef: tgt.units.length,
+      startAtt: units.length, startDef: tgt.units.length, busted,
     };
     this.emit('battleStart', battle);
+    if (busted) {
+      // geen verdedigers meer over: direct veroverd
+      if (!battle.def.length) this.conquer(battle);
+      this.emit('units', { tids: [srcId, tgtId] });
+    }
     return battle;
   }
 

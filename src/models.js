@@ -126,6 +126,56 @@ export function createBonusModel(key) {
     }
     const flag = mesh(g('flagpole', () => new THREE.CylinderGeometry(0.01, 0.01, 0.4, 4)), mat('#333'), 0, 0.2, 0);
     grp.add(flag, mesh(g('flag', () => new THREE.BoxGeometry(0.14, 0.08, 0.01)), mat('#c0392b'), 0.07, 0.36, 0));
+  } else if (key === 'kazerne') {
+    // barakken: lange gebouwen met puntdak + vlaggenmast
+    const bodyGeo = g('barrack', () => new THREE.BoxGeometry(0.22, 0.14, 0.6));
+    const roofGeo = g('barrackroof', () => {
+      const r = new THREE.CylinderGeometry(0.15, 0.15, 0.62, 3); r.rotateX(Math.PI / 2); r.rotateZ(Math.PI / 2 * 0 ); return r;
+    });
+    for (let i = 0; i < 2; i++) {
+      const x = (i - 0.5) * 0.34;
+      grp.add(mesh(bodyGeo, mat('#7d8a5a'), x, 0.07, 0));
+      const roof = mesh(roofGeo, mat('#5b4a3a'), x, 0.19, 0);
+      roof.rotation.z = Math.PI; roof.rotation.y = 0;
+      roof.scale.set(0.85, 1, 0.45);
+      grp.add(roof);
+    }
+    grp.add(mesh(g('flagpole', () => new THREE.CylinderGeometry(0.01, 0.01, 0.4, 4)), mat('#333'), 0, 0.2, 0.42));
+    grp.add(mesh(g('flaggreen', () => new THREE.BoxGeometry(0.14, 0.08, 0.01)), mat('#4f6b2f'), 0.07, 0.36, 0.42));
+  } else if (key === 'fabriek') {
+    grp.add(mesh(g('factory', () => new THREE.BoxGeometry(0.55, 0.22, 0.38)), mat('#8a5a44'), 0, 0.11, 0));
+    const sawGeo = g('saw', () => { const r = new THREE.CylinderGeometry(0.1, 0.1, 0.38, 3); r.rotateX(Math.PI / 2); return r; });
+    for (let i = 0; i < 3; i++) grp.add(mesh(sawGeo, mat('#6d6d6d'), -0.18 + i * 0.18, 0.25, 0));
+    const chim = g('chimney', () => new THREE.CylinderGeometry(0.04, 0.05, 0.5, 8));
+    grp.add(mesh(chim, mat('#5a3b2e'), 0.2, 0.3, 0.12), mesh(chim, mat('#5a3b2e'), 0.2, 0.3, -0.06));
+    const smoke = g('smoke', () => new THREE.SphereGeometry(0.06, 6, 4));
+    for (let i = 0; i < 3; i++) {
+      const sm = mesh(smoke, mat('#cfcfcf', { transparent: true, opacity: 0.7 }), 0.2 + i * 0.05, 0.6 + i * 0.1, 0.12);
+      sm.scale.setScalar(1 + i * 0.4); sm.castShadow = false;
+      grp.add(sm);
+    }
+  }
+  return grp;
+}
+
+/** Parachute (koepel + lijnen) boven de oorsprong. */
+export function createParachute(color) {
+  const grp = new THREE.Group();
+  const canopy = mesh(g('canopy', () => new THREE.SphereGeometry(0.55, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2.3)),
+    mat('#f1efe8', { side: THREE.DoubleSide }), 0, 1.1, 0);
+  const stripe = mesh(g('canopystripe', () => new THREE.SphereGeometry(0.565, 10, 2, 0, Math.PI * 2, Math.PI / 4.2, Math.PI / 10)),
+    mat(color, { side: THREE.DoubleSide }), 0, 1.1, 0);
+  grp.add(canopy, stripe);
+  const lineGeo = g('chuteline', () => new THREE.CylinderGeometry(0.006, 0.006, 1, 3));
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const top = new THREE.Vector3(Math.cos(a) * 0.48, 1.32, Math.sin(a) * 0.48);
+    const bottom = new THREE.Vector3(0, 0.35, 0);
+    const l = new THREE.Mesh(lineGeo, mat('#555'));
+    l.position.copy(top).add(bottom).multiplyScalar(0.5);
+    l.scale.y = top.distanceTo(bottom);
+    l.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), top.clone().sub(bottom).normalize());
+    grp.add(l);
   }
   return grp;
 }

@@ -1,6 +1,6 @@
 // Procedurele kaart: een hex-eiland dat wordt opgedeeld in gebieden.
 import { mulberry32, shuffle } from './rng.js';
-import { TERRITORY_NAMES, BONUSES } from './config.js';
+import { TERRITORY_NAMES, BONUSES, BONUS_COUNTS } from './config.js';
 
 const SQ3 = Math.sqrt(3);
 export const DIRS = [[1, 0], [1, -1], [0, -1], [-1, 0], [-1, 1], [0, 1]];
@@ -184,7 +184,7 @@ export function generateMap(seed, opts = {}) {
 
   // Bonussen
   const order = shuffle(territories.map((t) => t.id), rng);
-  const plan = [['olie', 4], ['stad', 4], ['fort', 3]];
+  const plan = BONUS_COUNTS;
   let idx = 0;
   for (const [key, count] of plan) {
     for (let k = 0; k < count && idx < order.length; k++) territories[order[idx++]].bonus = key;

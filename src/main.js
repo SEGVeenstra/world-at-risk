@@ -3,7 +3,7 @@ import { Game, PHASES, PHASE_NAMES } from './game.js';
 import { Renderer } from './render.js';
 import { runAITurn } from './ai.js';
 import { simulate } from './combat.js';
-import { UNITS, UNIT_ORDER, BONUSES, PLAYER_PRESETS, RULES, CLASS_NAMES } from './config.js';
+import { UNITS, UNIT_ORDER, BONUSES, PLAYER_PRESETS, RULES, CLASS_NAMES, REINFORCEMENTS } from './config.js';
 
 const $ = (id) => document.getElementById(id);
 let game, view;
@@ -24,9 +24,11 @@ function rulesHTML() {
   return `<div class="rules">
     <h3>Doel</h3><p>Veeg alle andere legers van de kaart.</p>
     <h3>Beurt</h3><ul>
-      <li><b>Kopen</b> – je ontvangt ${RULES.baseIncome} + 1 per gebied + bonussen. Koop eenheden in je eigen gebieden (let op de capaciteit).</li>
+      <li><b>Kopen &amp; droppen</b> – er is geen vast inkomen: geld komt alleen uit olievelden en steden (start: ${RULES.startGold}). Gekochte en gratis eenheden worden per parachute gedropt in een eigen gebied naar keuze (let op de capaciteit).</li>
       <li><b>Aanvallen</b> – kies een eigen gebied en een aangrenzend vijandelijk gebied. Er blijft altijd minstens 1 eenheid achter.</li>
-      <li><b>Verplaatsen</b> – verplaats mobiele eenheden naar aangrenzende eigen gebieden (1× per eenheid per beurt).</li></ul>
+      <li><b>Verplaatsen</b> – verplaats mobiele eenheden naar aangrenzende eigen gebieden (1× per eenheid per beurt).</li>
+      <li><b>Rustbonus</b> – val je een beurt niet aan, dan krijg je aan het eind een willekeurige versterking:
+        ${REINFORCEMENTS.map((r) => `${r.icon} ${r.name} (${r.desc.toLowerCase()})`).join(', ')}.</li></ul>
     <h3>Gevecht</h3><ul>
       <li>Aanvaller gooit tot ${RULES.attackDice} dobbelstenen, verdediger tot ${RULES.defendDice}. Hoogste worpen worden paarsgewijs vergeleken; gelijk = verdediger wint.</li>
       <li>Elke eenheid telt zijn modifier op bij de worp: basiswaarde + bonus tegen het type tegenstander.</li>
@@ -71,6 +73,9 @@ window.addEventListener('keydown', (e) => {
 // ---------- Events ----------
 function onGameEvent(type, data) {
   if (type === 'log') addLog(data.msg, data.cls);
+  if (type === 'drop') view.drop(data.tid, data.type, game.players[game.t(data.tid).owner].color, $('fast').checked ? 0.5 : 1);
+  if (type === 'buster') view.explode(data.tid);
+  if (type === 'reinforcement' && !game.players[data.pid].isAI) toast(`${data.reinforcement.icon} Rustbonus: <b>${data.text}</b>`);
   if (type === 'units') view.sync(game, data.tids);
   if (type === 'owner') { view.sync(game, [data.tid]); view.flash(data.tid, game.players[game.t(data.tid).owner].color); }
   if (type === 'turn') onTurn();
@@ -99,6 +104,14 @@ async function playAI() {
   });
   busy = game.winner !== null || game.player.isAI;
   refreshUI();
+}
+
+function toast(html) {
+  const d = document.createElement('div');
+  d.className = 'toast'; d.innerHTML = html;
+  document.body.appendChild(d);
+  setTimeout(() => d.classList.add('out'), 3200);
+  setTimeout(() => d.remove(), 3800);
 }
 
 function addLog(msg, cls) {
@@ -145,26 +158,44 @@ function refreshUI() {
     `<div title="${pl.name}" class="pchip ${pl.id === game.current ? 'active' : ''} ${pl.alive ? '' : 'dead'}"><span class="dot" style="background:${pl.color}"></span><span class="pname">${pl.name}</span> <span class="muted">${game.owned(pl.id).length}</span></div>`).join('');
   $('phases').innerHTML = PHASES.map((ph) => `<div class="ph ${ph === game.phase ? 'on' : ''}">${PHASE_NAMES[ph]}</div>`).join('<span class="muted">›</span>');
   const me = game.players.find((x) => !x.isAI);
-  $('gold').innerHTML = `💰 ${me.gold} <small>(+${game.income(me.id)}/beurt)</small>`;
+  const prod = game.production(me.id);
+  $('gold').innerHTML = `💰 ${me.gold} <small>(+${game.income(me.id)}${prod.length ? ` · ${prod.map((k) => UNITS[k].short).join('')}` : ''}/beurt)</small>`
+    + (me.reserve.length ? ` <span class="chip" title="Eenheden in reserve om te droppen">🪂 ${me.reserve.length}</span>` : '')
+    + (me.busters ? ` <span class="chip" title="Bunker busters">💣 ${me.busters}</span>` : '');
   const human = isHumanTurn() && !busy;
   $('nextBtn').disabled = !human;
-  $('nextBtn').textContent = game.phase === 'move' ? 'Einde beurt ⏭' : 'Volgende fase ▶';
+  $('nextBtn').textContent = game.phase === 'move' ? (p.attacked ? 'Einde beurt ⏭' : 'Einde beurt 🎁') : 'Volgende fase ▶';
+  $('nextBtn').title = !p.attacked ? 'Je hebt deze beurt niet aangevallen: je krijgt een rustbonus' : '';
 
   let hint = '';
   if (game.winner !== null) hint = 'Spel afgelopen';
   else if (!isHumanTurn()) hint = `<b style="color:${p.color}">${p.name}</b> is aan zet…`;
-  else if (game.phase === 'buy') hint = selected >= 0 && game.t(selected).owner === p.id ? 'Koop eenheden in het paneel rechts' : 'Kies een eigen gebied om eenheden te kopen';
-  else if (game.phase === 'attack') hint = selected >= 0 && game.canAttackFrom(selected) ? 'Kies een rood oplichtend vijandelijk gebied om aan te vallen' : 'Kies een eigen gebied om vanuit aan te vallen';
+  else if (game.phase === 'buy') hint = selected >= 0 && game.t(selected).owner === p.id ? (p.reserve.length ? 'Drop je reserve of koop eenheden in het paneel rechts' : 'Koop eenheden in het paneel rechts')
+    : p.reserve.length ? `Je hebt ${p.reserve.length} eenheden in reserve: kies een eigen gebied om ze te droppen` : 'Kies een eigen gebied om eenheden te kopen';
+  else if (game.phase === 'attack') hint = selected >= 0 && game.canAttackFrom(selected) ? 'Kies een rood oplichtend vijandelijk gebied om aan te vallen'
+    : `Kies een eigen gebied om vanuit aan te vallen${p.attacked ? '' : ' — of sla over voor een rustbonus 🎁'}`;
   else if (game.phase === 'move') hint = selected >= 0 && game.canMoveFrom(selected) ? 'Kies een blauw oplichtend eigen gebied' : 'Kies een eigen gebied om eenheden te verplaatsen';
   $('hint').innerHTML = hint;
   updateHighlights();
   renderPanel();
 }
 
+function reserveSummary() {
+  const me = game.players.find((x) => !x.isAI);
+  if (!me.reserve.length && !me.busters) return '';
+  const rc = {};
+  for (const k of me.reserve) rc[k] = (rc[k] || 0) + 1;
+  return `<div class="sect"><h3>Jouw voorraad</h3>
+    ${UNIT_ORDER.filter((k) => rc[k]).map((k) => `<div class="urow">🪂 ${badge(k)} ${UNITS[k].name}<span class="n">×${rc[k]}</span></div>`).join('')}
+    ${me.busters ? `<div class="urow">💣 Bunker buster<span class="n">×${me.busters}</span></div>` : ''}
+    <div class="muted" style="margin-top:6px">Reserve drop je in de koopfase; een buster stuur je mee met een aanval op een gebied met verdedigingswerken.</div></div>`;
+}
+
 function renderPanel() {
   const el = $('panel');
   if (selected < 0) {
     el.innerHTML = `<h2>Overzicht</h2><div class="owner">Klik op een gebied voor details.</div>
+      ${reserveSummary()}
       <div class="sect"><h3>Eenheden</h3>${UNIT_ORDER.map((k) => `<div class="urow">${badge(k)} ${UNITS[k].name}<span class="muted" style="margin-left:auto">${UNITS[k].desc}</span></div>`).join('')}</div>`;
     return;
   }
@@ -182,6 +213,14 @@ function renderPanel() {
   html += `<div class="kv"><span>Grenst aan</span><span>${t.neighbors.length} gebieden</span></div>`;
 
   const mine = isHumanTurn() && !busy && t.owner === game.current;
+  if (mine && game.phase === 'buy' && game.player.reserve.length) {
+    const rc = {};
+    for (const k of game.player.reserve) rc[k] = (rc[k] || 0) + 1;
+    html += `<div class="sect"><h3>🪂 Reserve droppen</h3>${UNIT_ORDER.filter((k) => rc[k]).map((k) =>
+      `<button class="buybtn" data-place="${k}" ${game.canPlace(t.id, k) ? '' : 'disabled'}>${badge(k)} ${UNITS[k].name}
+        <span class="meta"><b>×${rc[k]}</b><br>${UNITS[k].size} plek</span></button>`).join('')}
+      ${Object.keys(rc).length ? `<button class="buybtn" data-placeall>Alles droppen dat past</button>` : ''}</div>`;
+  }
   if (mine && game.phase === 'buy') {
     html += `<div class="sect"><h3>Kopen (💰 ${game.player.gold})</h3>${UNIT_ORDER.map((k) => {
       const u = UNITS[k];
@@ -200,6 +239,11 @@ function renderPanel() {
   }
   el.innerHTML = html;
   el.querySelectorAll('[data-buy]').forEach((b) => b.onclick = () => { game.buy(t.id, b.dataset.buy); refreshUI(); });
+  el.querySelectorAll('[data-place]').forEach((b) => b.onclick = () => { game.place(t.id, b.dataset.place); refreshUI(); });
+  el.querySelector('[data-placeall]')?.addEventListener('click', () => {
+    for (const k of ['tank', 'raket', 'soldaat', 'bunker', 'pak']) while (game.canPlace(t.id, k)) game.place(t.id, k);
+    refreshUI();
+  });
 }
 
 // ---------- Modal ----------
@@ -233,10 +277,14 @@ function openBattleSetup(srcId, tgtId) {
   view.arrow(srcId, tgtId, me.color, 1.2);
 
   const chosen = () => Object.entries(sel).flatMap(([k, n]) => avail[k].slice(0, n));
+  const canBust = game.canBuster(tgtId);
+  let useBuster = false;
   const draw = () => {
     const total = Object.values(sel).reduce((a, b) => a + b, 0);
     const units = chosen();
-    const odds = units.length ? simulate(units, tgt.units, tgt.bonus === 'fort', 300) : { winProb: 0 };
+    const victim = useBuster ? game.busterVictim(tgtId) : null;
+    const defenders = tgt.units.filter((u) => u !== victim);
+    const odds = units.length ? simulate(units, defenders, tgt.bonus === 'fort', 300) : { winProb: 0 };
     openModal(`<h2>Aanval: ${src.name} → ${tgt.name}</h2>
       <div class="sides">
         <div class="side"><h4><span class="dot" style="background:${me.color};width:10px;height:10px;border-radius:50%"></span>Aanvallers (${total}/${max})</h4>
@@ -244,8 +292,11 @@ function openBattleSetup(srcId, tgtId) {
             <button data-dec="${k}">−</button><span class="val">${sel[k] || 0}</span><button data-inc="${k}">+</button></div>`).join('')}
           <div class="muted">Max ${max}: er blijft minstens 1 eenheid achter.</div></div>
         <div class="vs">VS</div>
-        <div class="side"><h4><span style="color:${foe.color}">■</span> Verdedigers ${tgt.bonus === 'fort' ? '🏰 +1' : ''}</h4>${compHTML(tgt.units)}</div>
+        <div class="side"><h4><span style="color:${foe.color}">■</span> Verdedigers ${tgt.bonus === 'fort' ? '🏰 +1' : ''}</h4>${compHTML(defenders)}
+          ${victim ? `<div class="urow busted">💣 ${badge(victim.type)} ${UNITS[victim.type].name}<span class="n">gesloopt</span></div>` : ''}</div>
       </div>
+      ${canBust ? `<label class="busterToggle ${useBuster ? 'on' : ''}"><input type="checkbox" id="bBuster" ${useBuster ? 'checked' : ''}/>
+        💣 Bunker buster meesturen <span class="muted">(${game.player.busters} beschikbaar) — sloopt vóór het gevecht een ${UNITS[game.busterVictim(tgtId).type].name.toLowerCase()}${tgt.units.length === 1 ? '; dit is de enige verdediger, dus je wint direct' : ''}</span></label>` : ''}
       <div class="odds">Geschatte winkans: <b style="color:${odds.winProb > 0.6 ? 'var(--good)' : odds.winProb > 0.35 ? 'var(--accent)' : 'var(--bad)'}">${Math.round(odds.winProb * 100)}%</b></div>
       <div class="actions"><button data-close>Annuleren</button><button id="bStep" ${total ? '' : 'disabled'}>1 ronde</button><button class="primary" id="bAuto" ${total ? '' : 'disabled'}>Aanvallen tot het einde</button></div>`);
     $('modalBox').querySelectorAll('[data-inc]').forEach((b) => b.onclick = () => {
@@ -254,8 +305,10 @@ function openBattleSetup(srcId, tgtId) {
     $('modalBox').querySelectorAll('[data-dec]').forEach((b) => b.onclick = () => {
       const k = b.dataset.dec; if ((sel[k] || 0) > 0) { sel[k]--; draw(); }
     });
-    $('bStep').onclick = () => runBattle(game.startBattle(srcId, tgtId, chosen()), false);
-    $('bAuto').onclick = () => runBattle(game.startBattle(srcId, tgtId, chosen()), true);
+    if ($('bBuster')) $('bBuster').onchange = (e) => { useBuster = e.target.checked; draw(); };
+    const start = (auto) => runBattle(game.startBattle(srcId, tgtId, chosen(), { buster: useBuster }), auto);
+    $('bStep').onclick = () => start(false);
+    $('bAuto').onclick = () => start(true);
   };
   draw();
 }
@@ -277,7 +330,7 @@ async function runBattle(b, auto) {
         <div class="side"><h4><span style="color:${me.color}">■</span> ${me.name} (${b.att.length})</h4>${compHTML(b.att)}</div>
         <div class="vs">VS</div>
         <div class="side"><h4><span style="color:${foe.color}">■</span> ${foe.name} (${b.def.length}) ${b.fort ? '🏰' : ''}</h4>${compHTML(b.def)}</div>
-      </div>${res}
+      </div>${b.busted ? `<div class="bustline">💣 De bunker buster sloopte een ${UNITS[b.busted].name.toLowerCase()}${!b.rounds.length && b.result === 'won' ? ' — geen verdedigers meer over!' : '.'}</div>` : ''}${res}
       <div class="rounds">${b.rounds.map((r, i) => `<div class="round"><div class="rh">Ronde ${i + 1}
         ${r.extraA.length ? ` · extra aanvalsworp: ${r.extraA.map((d) => `<span class="die att extra">${d}</span>`).join('')}` : ''}</div>${r.pairs.map(pairHTML).join('')}</div>`).join('')}</div>
       <div class="actions">${b.done ? '<button class="primary" id="bClose">Sluiten</button>'
@@ -296,7 +349,8 @@ async function runBattle(b, auto) {
       await new Promise((r) => setTimeout(r, $('fast').checked ? 60 : 280));
     }
   };
-  if (auto) await autoRun();
+  if (b.done) draw(); // direct gewonnen door de buster
+  else if (auto) await autoRun();
   else { game.battleRound(b); draw(); }
 }
 

@@ -20,6 +20,26 @@ function bonusValue(t) {
   return t.bonus === 'olie' ? 1.2 : t.bonus === 'stad' ? 0.8 : t.bonus === 'fort' ? 0.5 : 0;
 }
 
+// ---------- Reserve droppen ----------
+function aiPlaceReserve(game, pid) {
+  const p = game.players[pid];
+  const own = game.owned(pid);
+  const border = own.filter((t) => enemyNeighbors(game, t, pid).length);
+  const order = [...p.reserve].sort((a, b) => UNITS[b].size - UNITS[a].size);
+  for (const type of order) {
+    // mobiele eenheden naar het grensgebied met de zwakste vijandelijke buur, de rest naar de meest bedreigde grens
+    const ranked = (border.length ? border : own).map((t) => {
+      const enemies = enemyNeighbors(game, t, pid);
+      const weakest = Math.min(...enemies.map((e) => strength(e.units)), 99);
+      const threat = enemies.reduce((s, e) => s + strength(game.attackers(e)), 0);
+      const score = UNITS[type].mobile ? -weakest + strength(game.attackers(t)) * 0.2 : threat - strength(t.units);
+      return { t, score: score + Math.random() * 0.5 };
+    }).sort((a, b) => b.score - a.score);
+    const spot = ranked.find(({ t }) => game.canPlace(t.id, type)) || own.map((t) => ({ t })).find(({ t }) => game.canPlace(t.id, type));
+    if (spot) game.place(spot.t.id, type);
+  }
+}
+
 // ---------- Kopen ----------
 function aiBuy(game, pid) {
   const p = game.players[pid];
@@ -89,13 +109,22 @@ function bestAttack(game, pid) {
     if (!units.length) continue;
     for (const nId of game.attackTargets(t.id)) {
       const n = game.t(nId);
-      if (strength(units) < strength(n.units) * 0.6) continue;
-      const { winProb } = simulate(units, n.units, n.bonus === 'fort', 80);
+      const fort = n.bonus === 'fort';
+      const victim = game.canBuster(nId) ? game.busterVictim(nId) : null;
+      const defBusted = victim ? n.units.filter((u) => u !== victim) : n.units;
+      if (strength(units) < strength(defBusted) * 0.6) continue;
+      let { winProb } = simulate(units, n.units, fort, 80);
+      let buster = false;
+      if (victim) {
+        // buster alleen meesturen als die echt verschil maakt
+        const withB = defBusted.length ? simulate(units, defBusted, fort, 80).winProb : 1;
+        if (withB - winProb > 0.12) { winProb = withB; buster = true; }
+      }
       const eliminates = game.owned(n.owner).length === 1 ? 2 : 0;
       const value = 1 + bonusValue(n) + eliminates;
-      const score = winProb * value;
+      const score = winProb * value - (buster ? 0.15 : 0);
       const crowded = game.free(t) <= 2 ? 0.14 : 0; // vol gebied: agressiever
-      if (winProb >= 0.62 - crowded && (!best || score > best.score)) best = { src: t.id, tgt: nId, units, score, winProb };
+      if (winProb >= 0.62 - crowded && (!best || score > best.score)) best = { src: t.id, tgt: nId, units, score, winProb, buster };
     }
   }
   return best;
@@ -154,6 +183,7 @@ function aiFortify(game, pid) {
 export async function runAITurn(game, hooks) {
   const pid = game.current;
   const speed = () => hooks.speed?.() ?? 1;
+  aiPlaceReserve(game, pid);
   aiBuy(game, pid);
   hooks.sync();
   await delay(500 * speed());
@@ -163,7 +193,8 @@ export async function runAITurn(game, hooks) {
     if (!plan) break;
     hooks.onAttack?.(plan);
     await delay(700 * speed());
-    const b = game.startBattle(plan.src, plan.tgt, plan.units);
+    const b = game.startBattle(plan.src, plan.tgt, plan.units, { buster: plan.buster });
+    if (plan.buster) await delay(900 * speed());
     while (!b.done) {
       game.battleRound(b);
       if (!b.done && b.att.length <= 1 && b.def.length >= 2) game.retreat(b);
