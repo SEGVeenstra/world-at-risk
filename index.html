@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>World at Risk</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app"></div>
+
+  <header id="topbar" class="hidden">
+    <div class="brand">WORLD <span>AT</span> RISK</div>
+    <div id="players"></div>
+    <div id="phases"></div>
+    <div class="spacer"></div>
+    <div id="gold"></div>
+    <label class="toggle" title="Computerbeurten versnellen"><input type="checkbox" id="fast" /> Snel</label>
+    <button id="helpBtn" class="ghost">Regels</button>
+    <button id="nextBtn" class="primary">Volgende fase ▶</button>
+  </header>
+
+  <aside id="panel" class="hidden"></aside>
+  <div id="hint" class="hidden"></div>
+  <div id="log" class="hidden"></div>
+
+  <div id="modal" class="hidden"><div class="modal-box" id="modalBox"></div></div>
+
+  <div id="start">
+    <div class="start-box">
+      <h1>WORLD <span>AT</span> RISK</h1>
+      <p class="sub">Verover de wereld met een slim samengesteld leger.</p>
+      <div class="row">
+        <label>Tegenstanders
+          <select id="opponents"><option>1</option><option>2</option><option selected>3</option></select>
+        </label>
+        <label>Kaart-seed
+          <input id="seed" type="number" />
+        </label>
+      </div>
+      <button id="startBtn" class="primary big">Start spel</button>
+      <div id="rulesStart"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
