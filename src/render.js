@@ -8,6 +8,35 @@ import { UNITS, UNIT_ORDER, BONUSES } from './config.js';
 import { createUnitModel, createBonusModel, createParachute } from './models.js';
 
 const NEUTRAL = new THREE.Color('#8a8f98');
+// Eén gedeelde vlag-geometrie; de golfbeweging wordt per frame bijgewerkt
+const FLAG_W = 1.4, FLAG_H = 0.85;
+const flagGeo = new THREE.PlaneGeometry(FLAG_W, FLAG_H, 12, 2).translate(FLAG_W / 2, 0, 0);
+const flagBase = Float32Array.from(flagGeo.attributes.position.array);
+const poleGeo = new THREE.CylinderGeometry(0.035, 0.045, 3, 6).translate(0, 1.5, 0);
+const poleMat = new THREE.MeshStandardMaterial({ color: '#d9d4c7', roughness: 0.5, metalness: 0.4 });
+const knobGeo = new THREE.SphereGeometry(0.08, 8, 6);
+const plinthGeo = new THREE.CylinderGeometry(0.28, 0.36, 0.14, 10);
+// Vlagtextuur per spelerskleur: kleur met donkere rand en wit embleem
+const flagTextures = new Map();
+function flagTexture(color) {
+  if (flagTextures.has(color)) return flagTextures.get(color);
+  const c = document.createElement('canvas'); c.width = 168; c.height = 102;
+  const g = c.getContext('2d');
+  const base = new THREE.Color(color);
+  g.fillStyle = '#' + base.clone().multiplyScalar(0.45).getHexString(); g.fillRect(0, 0, 168, 102);
+  g.fillStyle = color; g.fillRect(8, 8, 152, 86);
+  g.fillStyle = '#' + base.clone().lerp(new THREE.Color('#fff'), 0.35).getHexString(); g.fillRect(8, 40, 152, 22);
+  g.fillStyle = '#ffffff'; g.strokeStyle = '#' + base.clone().multiplyScalar(0.45).getHexString(); g.lineWidth = 5;
+  g.beginPath(); g.arc(84, 51, 25, 0, Math.PI * 2); g.fill(); g.stroke();
+  g.fillStyle = '#' + base.clone().multiplyScalar(0.6).getHexString();
+  g.beginPath();
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, r = i % 2 ? 7.5 : 18; g.lineTo(84 + Math.cos(a) * r, 52 + Math.sin(a) * r); }
+  g.fill();
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  flagTextures.set(color, tex);
+  return tex;
+}
+const plinthMat = new THREE.MeshStandardMaterial({ color: '#8c877a', roughness: 0.9, flatShading: true });
 
 export class Renderer {
   constructor(container, map) {
@@ -24,7 +53,7 @@ export class Renderer {
     const w = container.clientWidth, h = container.clientHeight;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#0d1b2a');
-    this.scene.fog = new THREE.Fog('#0d1b2a', 60, 130);
+    this.scene.fog = new THREE.Fog('#0d1b2a', 80, 170);
 
     this.camera = new THREE.PerspectiveCamera(45, w / h, 0.1, 500);
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -44,13 +73,19 @@ export class Renderer {
     this.buildMap();
 
     const { cx, cz, span } = this.bounds;
-    this.camera.position.set(cx, span * 0.75, cz + span * 0.62);
+    // camera zo plaatsen dat de hele kaart in beeld is
+    const b = this.map.bounds;
+    const vf = THREE.MathUtils.degToRad(this.camera.fov / 2);
+    const hf = Math.atan(Math.tan(vf) * this.camera.aspect);
+    const dist = Math.max(((b.maxX - b.minX) / 2) / Math.tan(hf), ((b.maxZ - b.minZ) / 2) * 0.85 / Math.tan(vf)) * 1.18;
+    const tilt = THREE.MathUtils.degToRad(38);
+    this.camera.position.set(cx, Math.cos(tilt) * dist, cz + Math.sin(tilt) * dist);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.set(cx, 0, cz + 1);
+    this.controls.target.set(cx, 0, cz);
     this.controls.enableDamping = true;
     this.controls.maxPolarAngle = Math.PI * 0.42;
     this.controls.minDistance = 12;
-    this.controls.maxDistance = span * 1.4;
+    this.controls.maxDistance = Math.max(span * 1.5, this.camera.position.distanceTo(new THREE.Vector3(cx, 0, cz)) * 1.2);
     this.controls.screenSpacePanning = false;
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
     this.controls.rotateSpeed = 0.6;
@@ -67,8 +102,8 @@ export class Renderer {
     const sun = new THREE.DirectionalLight('#fff3dd', 2.2);
     sun.position.set(-30, 50, 25);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    const s = 45;
+    sun.shadow.mapSize.set(4096, 4096);
+    const s = 60;
     Object.assign(sun.shadow.camera, { left: -s, right: s, top: s, bottom: -s, near: 1, far: 150 });
     sun.shadow.bias = -0.0005;
     this.sun = sun;
@@ -76,12 +111,10 @@ export class Renderer {
   }
 
   buildMap() {
-    const { hexes, territories } = this.map;
+    const { hexes, territories, continents, links, bounds } = this.map;
     const land = hexes.filter((h) => h.land);
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (const h of hexes) { minX = Math.min(minX, h.x); maxX = Math.max(maxX, h.x); minZ = Math.min(minZ, h.z); maxZ = Math.max(maxZ, h.z); }
-    const cx = (minX + maxX) / 2, cz = (minZ + maxZ) / 2;
-    this.bounds = { cx, cz, span: Math.max(maxX - minX, maxZ - minZ) };
+    const cx = (bounds.minX + bounds.maxX) / 2, cz = (bounds.minZ + bounds.maxZ) / 2;
+    this.bounds = { cx, cz, span: Math.max(bounds.maxX - bounds.minX, bounds.maxZ - bounds.minZ) };
     this.sun.position.set(cx - 30, 50, cz + 25);
     this.sun.target.position.set(cx, 0, cz);
 
@@ -112,6 +145,41 @@ export class Renderer {
     }
 
     const hexByKey = new Map(hexes.map((h) => [hexKey(h.q, h.r), h]));
+
+    // Zeeroutes: gestippelde lijnen over het water met een boei aan elk uiteinde
+    const dashGeos = [];
+    for (const l of links) {
+      const p0 = new THREE.Vector3(l.pa.x, 0.1, l.pa.z), p2 = new THREE.Vector3(l.pb.x, 0.1, l.pb.z);
+      const dir = p2.clone().sub(p0);
+      const mid = p0.clone().lerp(p2, 0.5).add(new THREE.Vector3(-dir.z, 0, dir.x).normalize().multiplyScalar(dir.length() * 0.12));
+      const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
+      const n = Math.max(3, Math.floor(curve.getLength() / 0.7));
+      for (let k = 2; k < n - 1; k++) {
+        const p = curve.getPoint(k / n), tan = curve.getTangent(k / n);
+        const g = new THREE.BoxGeometry(0.38, 0.05, 0.14);
+        g.rotateY(-Math.atan2(tan.z, tan.x));
+        g.translate(p.x, 0.12, p.z);
+        dashGeos.push(g);
+      }
+      for (const e of [curve.getPoint(1.2 / n), curve.getPoint(1 - 1.2 / n)]) {
+        const g = new THREE.CylinderGeometry(0.17, 0.22, 0.32, 10); g.translate(e.x, 0.16, e.z); dashGeos.push(g);
+      }
+    }
+    if (dashGeos.length) {
+      this.scene.add(new THREE.Mesh(mergeGeometries(dashGeos), new THREE.MeshStandardMaterial({ color: '#f4ecd6', roughness: 0.6, emissive: '#3a3422' })));
+    }
+
+    // Continentnamen boven elk continent in het water
+    for (const c of continents) {
+      const hs = c.territories.flatMap((id) => territories[id].hexes);
+      let minZc = Infinity, sx = 0;
+      for (const h of hs) { minZc = Math.min(minZc, h.z); sx += h.x; }
+      const div = document.createElement('div');
+      div.className = 'clabel'; div.textContent = c.name;
+      const lbl = new CSS2DObject(div);
+      lbl.position.set(sx / hs.length, 0.2, minZc - 1.6);
+      this.scene.add(lbl);
+    }
     const treeMatrices = [];
     const dummy = new THREE.Object3D();
     let seed = this.map.seed;
@@ -139,14 +207,16 @@ export class Renderer {
           const len = Math.hypot(dx, dz);
           const ux = dx / len, uz = dz / len;
           const coast = !n || !n.land;
-          const bw = coast ? 0.08 : 0.12;
+          const contEdge = !coast && n.cont !== h.cont;
+          const bw = coast ? 0.08 : contEdge ? 0.22 : 0.12;
           const b = new THREE.BoxGeometry(1.02, 0.05, bw);
           b.rotateY(-Math.atan2(uz, ux) + Math.PI / 2);
           const off = 0.866 - bw / 2;
           b.translate(h.x + ux * off, h.h + 0.03, h.z + uz * off);
           borderGeos.push(b);
         }
-        if (h !== t.center && h !== t.bonusHex && rnd() < 0.12) {
+        const nearCenter = Math.hypot(h.x - t.center.x, h.z - t.center.z) < 2.2;
+        if (!nearCenter && h !== t.bonusHex && rnd() < 0.12) {
           const s = 0.6 + rnd() * 0.5;
           dummy.position.set(h.x + (rnd() - 0.5) * 0.8, h.h, h.z + (rnd() - 0.5) * 0.8);
           dummy.scale.set(s, s, s);
@@ -170,20 +240,33 @@ export class Renderer {
       unitGroup.position.set(t.center.x, top, t.center.z);
       this.scene.add(unitGroup);
 
+      // grote vlag in het midden, het leger staat eromheen
+      const flagGroup = new THREE.Group();
+      flagGroup.position.set(t.center.x, top, t.center.z);
+      const plinth = new THREE.Mesh(plinthGeo, plinthMat); plinth.position.y = 0.07; plinth.castShadow = true;
+      const pole = new THREE.Mesh(poleGeo, poleMat); pole.castShadow = true;
+      const knob = new THREE.Mesh(knobGeo, poleMat); knob.position.y = 3.02;
+      const flagMat = new THREE.MeshStandardMaterial({ color: '#999', side: THREE.DoubleSide, roughness: 0.7 });
+      const cloth = new THREE.Mesh(flagGeo, flagMat); cloth.position.y = 3 - FLAG_H / 2 - 0.05; cloth.castShadow = true;
+      flagGroup.add(plinth, pole, knob, cloth);
+      flagGroup.rotation.y = -0.5;
+      this.scene.add(flagGroup);
+
       if (t.bonus) {
         const bm = createBonusModel(t.bonus);
         bm.position.set(t.bonusHex.x, t.bonusHex.h, t.bonusHex.z);
         bm.rotation.y = rnd() * Math.PI;
+        bm.scale.setScalar(1.3);
         this.scene.add(bm);
       }
 
       const div = document.createElement('div');
       div.className = 'tlabel';
       const label = new CSS2DObject(div);
-      label.position.set(t.center.x, top + 1.9, t.center.z - 0.4);
+      label.position.set(t.center.x, top + 3.7, t.center.z);
       this.scene.add(label);
 
-      this.terr[t.id] = { mesh: meshT, border, unitGroup, label, div, top, targetColor: NEUTRAL.clone(), sig: '' };
+      this.terr[t.id] = { mesh: meshT, border, unitGroup, flagGroup, flagMat, label, div, top, baseY: 0, targetColor: NEUTRAL.clone(), ownerColor: NEUTRAL.clone(), sig: '' };
     }
 
     // Bomen
@@ -243,7 +326,10 @@ export class Renderer {
     for (const t of list) {
       const r = this.terr[t.id];
       const owner = game.players[t.owner];
-      r.targetColor = owner ? new THREE.Color(owner.color) : NEUTRAL.clone();
+      r.ownerColor = owner ? new THREE.Color(owner.color) : NEUTRAL.clone();
+      r.targetColor = r.ownerColor.clone();
+      const fc = owner ? owner.color : '#8a8f98';
+      if (r.flagColor !== fc) { r.flagColor = fc; r.flagMat.map = flagTexture(fc); r.flagMat.color.set('#ffffff'); r.flagMat.needsUpdate = true; }
       const counts = {};
       for (const u of t.units) counts[u.type] = (counts[u.type] || 0) + 1;
       // eenheden die nog aan hun parachute hangen tonen we pas na de landing
@@ -262,26 +348,34 @@ export class Renderer {
     }
   }
 
+  /** Leger als compacte formatie rond de vlag: verdedigingswerken buiten, mobiele eenheden binnen. */
   buildUnits(r, counts, color) {
     const grp = r.unitGroup;
     while (grp.children.length) grp.remove(grp.children[0]);
-    const types = UNIT_ORDER.filter((k) => counts[k]);
-    const n = types.length;
-    types.forEach((type, i) => {
-      // per type maximaal 3 modelletjes als formatie
-      const shown = Math.min(3, counts[type]);
-      const a = n === 1 ? Math.PI / 2 : (i / n) * Math.PI * 2 + Math.PI / 2;
-      const rad = n === 1 ? 0 : 0.75;
-      const bx = Math.cos(a) * rad, bz = Math.sin(a) * rad;
-      for (let k = 0; k < shown; k++) {
-        const m = createUnitModel(type, '#' + new THREE.Color(color).offsetHSL(0, 0.05, -0.2).getHexString());
-        const spread = type === 'tank' || !UNITS[type].mobile ? 0.5 : 0.3;
-        m.position.set(bx + (k - (shown - 1) / 2) * spread, 0, bz + (k % 2) * 0.12);
-        m.scale.setScalar(1.8);
-        m.rotation.y = Math.PI;
+    const unitColor = '#' + new THREE.Color(color).offsetHSL(0, -0.05, -0.18).getHexString();
+    const cap = { soldaat: 6, raket: 4, tank: 3, bunker: 3, pak: 3 };
+    const mobile = [], fixed = [];
+    for (const k of ['tank', 'raket', 'soldaat']) for (let n = 0; n < Math.min(cap[k], counts[k] || 0); n++) mobile.push(k);
+    for (const k of ['bunker', 'pak']) for (let n = 0; n < Math.min(cap[k], counts[k] || 0); n++) fixed.push(k);
+    // ringen rond de vlag, beginnend aan de voorkant (richting camera)
+    const place = (list, radius, step) => {
+      let ring = 0, inRing = 0, slots = Math.max(1, Math.floor((2 * Math.PI * radius) / step));
+      list.forEach((type, k) => {
+        if (inRing >= slots) { ring++; inRing = 0; slots = Math.max(1, Math.floor((2 * Math.PI * (radius + ring * step)) / step)); }
+        const rr = radius + ring * step;
+        const sgn = inRing % 2 ? -1 : 1;
+        const a = Math.PI / 2 + sgn * Math.ceil(inRing / 2) * (2 * Math.PI / slots);
+        const m = createUnitModel(type, unitColor);
+        m.position.set(Math.cos(a) * rr, 0, Math.sin(a) * rr);
+        m.rotation.y = -a + Math.PI / 2 + Math.PI; // naar buiten gericht
+        m.scale.setScalar(type === 'tank' ? 1.8 : 2.1);
         grp.add(m);
-      }
-    });
+        inRing++;
+      });
+    };
+    place(mobile, 0.75, 0.62);
+    const outer = 0.75 + Math.ceil(mobile.length / 7) * 0.62 + 0.45;
+    place(fixed, outer, 0.95);
   }
 
   setSelection(selected, targets = [], color = '#ff4d4d') {
@@ -415,23 +509,36 @@ export class Renderer {
       if (e.t >= e.duration) { e.dispose(); this.effects.splice(i, 1); }
     }
     const pulse = 0.5 + 0.5 * Math.sin(time * 5);
+    // wapperende vlaggen (gedeelde geometrie)
+    const fp = flagGeo.attributes.position;
+    for (let v = 0; v < fp.count; v++) {
+      const x = flagBase[v * 3];
+      fp.setZ(v, Math.sin(x * 3.6 - time * 4.5) * 0.11 * (x / FLAG_W) + Math.sin(x * 7 - time * 7) * 0.02 * (x / FLAG_W));
+    }
+    fp.needsUpdate = true;
+    flagGeo.computeVertexNormals();
+
     this.terr.forEach((r, id) => {
       const m = r.mesh.material;
       m.color.lerp(r.targetColor, 0.08);
       let em = 0; let emColor = '#ffffff';
       let lift = 0;
       if (id === this.selected) { em = 0.1; lift = 0.15; }
-      else if (this.targets.has(id)) { em = 0.15 + pulse * 0.3; emColor = this.targetColor; }
-      else if (id === this.hover) em = 0.15;
+      else if (this.targets.has(id)) { em = 0.1 + pulse * 0.22; emColor = this.targetColor; }
+      else if (id === this.hover) em = 0.08;
       m.emissive.set(emColor).multiplyScalar(em);
       if (r.flash) m.emissive.lerp(r.flash.color, r.flash.k);
-      const bc = id === this.selected ? '#ffffff' : this.targets.has(id) ? this.targetColor : '#11161c';
-      r.border.material.color.set(bc);
-      r.mesh.position.y += (lift - r.mesh.position.y) * 0.2;
-      r.border.position.y = r.mesh.position.y;
-      r.unitGroup.position.y = r.top + r.mesh.position.y;
+      const bm = r.border.material;
+      if (id === this.selected) { bm.color.set('#ffffff'); bm.opacity = 1; }
+      else if (this.targets.has(id)) { bm.color.set(this.targetColor); bm.opacity = 0.6 + pulse * 0.4; }
+      else { bm.color.set('#11161c'); bm.opacity = 1; }
+      r.mesh.position.y += (r.baseY + lift - r.mesh.position.y) * 0.2;
+      const dy = r.mesh.position.y - r.baseY;
+      r.border.position.y = dy;
+      r.unitGroup.position.y = r.top + dy;
+      r.flagGroup.position.y = r.top + dy;
     });
-    this.water.material.color.setHSL(0.56, 0.58, 0.27 + Math.sin(time * 0.6) * 0.01);
+    this.water.material.color.setHSL(0.56, 0.45, 0.32 + Math.sin(time * 0.6) * 0.01);
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
     this.labelRenderer.render(this.scene, this.camera);
